@@ -4,13 +4,16 @@
 
 **He is tiny, he is covered in flour, and the loaf is... mostly loaf-shaped.**
 
-A single deterministic pure-standard-library Python program (`main.py`) that renders a 1024×1024
-picture of an earnest little kitchen robot — chef hat askew, apron dusted with
-flour handprints — proudly holding up a hilariously lopsided sourdough loaf:
-one side risen tall with a scored crust, the other slumped over the tray's edge.
+A single deterministic pure-Python program (`main.py`, standard library
+only — zero dependencies) that rasterises every shape by
+hand into a pixel buffer and encodes the PNG itself with `zlib`. It renders
+a 1024×1024 picture of an earnest little kitchen robot — chef hat askew,
+apron dusted with flour handprints — proudly holding up a hilariously
+lopsided sourdough loaf: one side risen tall with a scored crust, the other
+slumped over the tray's edge.
 
 Run it and it writes `/output/entry.png`. No randomness, no assets, no network:
-every shape is drawn in code, so two runs
+every shape is drawn in code at 2× and downscaled for clean edges, so two runs
 produce byte-identical output.
 
 Entry for the make.fun bounty
