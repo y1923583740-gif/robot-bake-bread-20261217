@@ -1,401 +1,216 @@
 #!/usr/bin/env python3
-"""One Image: A Friendly Robot Trying to Bake Bread.
+"""A friendly robot trying to bake bread. Pure standard library only.
 
-Deterministic Pillow illustration, rendered at 2x and downscaled to
-1024x1024. No randomness: every mark is placed by hand, so repeated
-runs produce byte-identical PNGs.
+Renders a deterministic 1024x1024 PNG to /output/entry.png when that
+directory exists, otherwise to ./entry.png. No third-party imports, so it
+runs in a bare Python grading environment.
 """
-
 import math
 import os
+import struct
+import zlib
 
-from PIL import Image, ImageDraw, ImageFilter
-
-SS = 2                 # supersampling factor
-SIZE = 1024            # final size
-W = SIZE * SS          # working canvas
-
-# ---- palette -------------------------------------------------------------
-INK = (74, 44, 36)          # warm brown outline
-TEAL = (47, 178, 166)
-TEAL_DARK = (23, 128, 120)
-TEAL_LIGHT = (126, 216, 205)
-CREAM = (255, 246, 229)
-CREAM_SHADE = (243, 222, 190)
-FACE = (38, 50, 77)         # dark robot face screen
-GLOW = (174, 240, 232)
-ORANGE = (255, 138, 61)
-CORAL = (255, 154, 138)
-BREAD = (231, 154, 60)
-BREAD_DARK = (184, 94, 30)
-BREAD_LIGHT = (255, 196, 107)
-FLOUR = (255, 252, 245)
-GOLD = (255, 190, 64)
+W = H = 1024
+px = bytearray(W * H * 3)
 
 
-def s(v):
-    return v * SS
+def blend(x, y, color, alpha=1.0):
+    if 0 <= x < W and 0 <= y < H:
+        i = (y * W + x) * 3
+        if alpha >= 1.0:
+            px[i], px[i + 1], px[i + 2] = color
+        else:
+            for c in range(3):
+                px[i + c] = int(px[i + c] * (1 - alpha) + color[c] * alpha)
 
 
-def box(x0, y0, x1, y1):
-    return [s(x0), s(y0), s(x1), s(y1)]
+def rect(x0, y0, x1, y1, color, alpha=1.0):
+    for y in range(max(0, y0), min(H, y1)):
+        for x in range(max(0, x0), min(W, x1)):
+            blend(x, y, color, alpha)
 
 
-def pts(coords):
-    return [(s(x), s(y)) for x, y in coords]
+def rrect(x0, y0, x1, y1, r, color, alpha=1.0):
+    for y in range(max(0, y0), min(H, y1)):
+        for x in range(max(0, x0), min(W, x1)):
+            cx = min(max(x, x0 + r), x1 - r)
+            cy = min(max(y, y0 + r), y1 - r)
+            if (x - cx) ** 2 + (y - cy) ** 2 <= r * r:
+                blend(x, y, color, alpha)
 
 
-def smooth(coords, rounds=3):
-    """Chaikin corner-cutting for blobby hand-drawn shapes."""
-    p = [(float(x), float(y)) for x, y in coords]
-    for _ in range(rounds):
-        q = []
-        for i in range(len(p)):
-            a = p[i]
-            b = p[(i + 1) % len(p)]
-            q.append((a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25))
-            q.append((a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75))
-        p = q
-    return p
+def ellipse(cx, cy, rx, ry, color, alpha=1.0):
+    for y in range(max(0, cy - ry), min(H, cy + ry + 1)):
+        for x in range(max(0, cx - rx), min(W, cx + rx + 1)):
+            if ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1.0:
+                blend(x, y, color, alpha)
 
 
-def blob(d, coords, fill, outline=INK, width=7, rounds=3):
-    p = pts(smooth(coords, rounds))
-    d.polygon(p, fill=fill)
-    if outline:
-        d.line(p + [p[0]], fill=outline, width=s(width), joint="curve")
+def circle(cx, cy, r, color, alpha=1.0):
+    ellipse(cx, cy, r, r, color, alpha)
 
 
-def ell(d, x0, y0, x1, y1, fill, outline=INK, width=7):
-    d.ellipse(box(x0, y0, x1, y1), fill=fill,
-              outline=outline, width=s(width) if outline else 1)
+def ring(cx, cy, r, wdt, color, alpha=1.0):
+    for y in range(max(0, cy - r), min(H, cy + r + 1)):
+        for x in range(max(0, cx - r), min(W, cx + r + 1)):
+            d = math.hypot(x - cx, y - cy)
+            if r - wdt <= d <= r:
+                blend(x, y, color, alpha)
 
 
-def rrect(d, x0, y0, x1, y1, r, fill, outline=INK, width=7):
-    d.rounded_rectangle(box(x0, y0, x1, y1), radius=s(r), fill=fill,
-                        outline=outline, width=s(width) if outline else 1)
+def thick_line(x0, y0, x1, y1, wdt, color, alpha=1.0):
+    steps = max(abs(x1 - x0), abs(y1 - y0), 1)
+    for s in range(steps + 1):
+        t = s / steps
+        circle(int(x0 + (x1 - x0) * t), int(y0 + (y1 - y0) * t), wdt // 2, color, alpha)
 
 
-def thick_line(d, coords, fill, width, outline=None, outline_extra=7):
-    p = pts(coords)
-    if outline:
-        d.line(p, fill=outline, width=s(width + outline_extra), joint="curve")
-        for x, y in (p[0], p[-1]):
-            r = s(width + outline_extra) / 2
-            d.ellipse([x - r, y - r, x + r, y + r], fill=outline)
-    d.line(p, fill=fill, width=s(width), joint="curve")
-    for x, y in (p[0], p[-1]):
-        r = s(width) / 2
-        d.ellipse([x - r, y - r, x + r, y + r], fill=fill)
+def heart(cx, cy, s, color, alpha=1.0):
+    circle(cx - s // 2, cy - s // 4, s // 2, color, alpha)
+    circle(cx + s // 2, cy - s // 4, s // 2, color, alpha)
+    for y in range(cy - s // 4, cy + s):
+        half = int(s * (1 - (y - cy + s // 4) / (s * 1.25)))
+        rect(cx - half, y, cx + half, y + 1, color, alpha)
 
 
-def arc(d, x0, y0, x1, y1, start, end, fill, width):
-    d.arc(box(x0, y0, x1, y1), start, end, fill=fill, width=s(width))
+# --- background: warm kitchen gradient ---
+for y in range(H):
+    t = y / H
+    color = (int(255 - 40 * t), int(238 - 62 * t), int(205 - 70 * t))
+    rect(0, y, W, y + 1, color)
+# window with soft light
+rrect(660, 90, 950, 400, 28, (255, 252, 235))
+rrect(660, 90, 950, 400, 28, (214, 164, 110), 0.0)
+rect(796, 90, 814, 400, (222, 178, 124))
+rect(660, 236, 950, 254, (222, 178, 124))
+circle(880, 165, 42, (255, 205, 92))
+for cx, cy, r in [(725, 170, 34), (760, 150, 28), (700, 185, 24)]:
+    circle(cx, cy, r, (255, 255, 255), 0.9)
+# floor
+rect(0, 800, W, H, (196, 138, 92))
+for i in range(6):
+    rect(0, 800 + i * 38, W, 803 + i * 38, (176, 118, 76))
+# rug
+ellipse(470, 905, 360, 62, (214, 92, 84), 0.85)
+ellipse(470, 905, 290, 44, (232, 128, 112), 0.85)
+
+# --- oven (right) ---
+rrect(640, 470, 960, 830, 26, (86, 92, 110))
+rrect(640, 470, 960, 545, 26, (104, 112, 132))
+for i, cx in enumerate([700, 780, 860, 925]):
+    circle(cx, 508, 17, (52, 56, 70))
+    circle(cx, 508, 7, (255, 170, 80) if i == 1 else (170, 178, 196))
+rrect(680, 575, 920, 770, 20, (40, 34, 40))
+rrect(695, 590, 905, 755, 16, (255, 140, 52))
+rrect(695, 590, 905, 755, 16, (255, 190, 90), 0.55)
+# loaf rising inside oven
+ellipse(800, 700, 105, 52, (196, 116, 48))
+ellipse(800, 682, 96, 46, (226, 152, 72))
+for dx in (-52, 0, 52):
+    thick_line(800 + dx - 16, 668, 800 + dx + 16, 652, 9, (250, 205, 140))
+rect(680, 770, 920, 786, (60, 64, 80))
+
+# --- robot (left-center) ---
+body = (240, 244, 248)
+trim = (84, 160, 190)
+dark = (46, 54, 68)
+# legs and feet
+rect(330, 720, 378, 812, trim)
+rect(452, 720, 500, 812, trim)
+rrect(306, 806, 402, 842, 16, dark)
+rrect(428, 806, 524, 842, 16, dark)
+# body
+rrect(290, 470, 545, 745, 60, body)
+rrect(290, 470, 545, 745, 60, trim, 0.0)
+rrect(350, 560, 485, 680, 24, (222, 238, 246))
+heart(417, 618, 34, (232, 92, 104))
+for i, cx in enumerate([372, 417, 462]):
+    circle(cx, 525, 12, [(255, 170, 80), (120, 205, 140), (240, 110, 120)][i])
+# apron
+rrect(330, 650, 505, 745, 30, (250, 226, 170), 0.95)
+rect(330, 650, 505, 668, (240, 200, 130))
+# left arm waving
+thick_line(300, 540, 190, 430, 46, trim)
+circle(182, 420, 34, body)
+for dx, dy in [(-30, -34), (0, -44), (30, -34)]:
+    thick_line(182, 420, 182 + dx, 420 + dy, 16, body)
+# right arm holding a tray toward the oven
+thick_line(535, 560, 650, 620, 46, trim)
+circle(656, 624, 32, body)
+# tray with dough balls
+ellipse(690, 612, 105, 20, (150, 158, 172))
+ellipse(690, 604, 105, 18, (186, 194, 208))
+for cx in (632, 690, 748):
+    ellipse(cx, 588, 34, 24, (250, 232, 196))
+    ellipse(cx, 580, 26, 17, (255, 242, 214))
+# neck + head
+rect(392, 438, 442, 480, trim)
+rrect(272, 205, 562, 455, 78, body)
+# ears
+rrect(238, 300, 282, 380, 18, trim)
+rrect(552, 300, 596, 380, 18, trim)
+circle(260, 340, 13, (255, 170, 80))
+circle(574, 340, 13, (255, 170, 80))
+# face screen
+rrect(310, 248, 524, 420, 56, (34, 44, 62))
+# happy eyes (arcs)
+for cx in (378, 456):
+    for a in range(15, 166, 3):
+        rad = math.radians(a)
+        circle(int(cx + 30 * math.cos(rad)), int(340 - 26 * math.sin(rad)), 8, (140, 235, 255))
+# smile
+for a in range(205, 336, 3):
+    rad = math.radians(a)
+    circle(int(417 + 42 * math.cos(rad)), int(352 - 34 * math.sin(rad)), 7, (255, 214, 130))
+# cheeks
+ellipse(342, 372, 24, 14, (255, 140, 150), 0.75)
+ellipse(492, 372, 24, 14, (255, 140, 150), 0.75)
+# chef hat
+ellipse(417, 212, 118, 34, (255, 255, 255))
+for cx, cy, r in [(345, 178, 52), (417, 152, 64), (489, 178, 52)]:
+    circle(cx, cy, r, (255, 255, 255))
+rect(318, 196, 516, 226, (255, 255, 255))
+rect(318, 218, 516, 230, (226, 232, 240))
+# antenna heart peeking over the hat
+thick_line(417, 120, 417, 84, 12, trim)
+heart(417, 62, 28, (232, 92, 104))
+
+# flour dust + sparkles + hearts
+for cx, cy, r in [(150, 640, 7), (205, 700, 5), (120, 540, 5), (600, 300, 6),
+                  (620, 420, 5), (150, 300, 6), (90, 420, 5)]:
+    circle(cx, cy, r, (255, 255, 255), 0.85)
+heart(150, 210, 26, (240, 120, 135), 0.9)
+heart(612, 180, 20, (240, 120, 135), 0.85)
+heart(96, 130, 18, (240, 120, 135), 0.8)
+# steam curls over oven
+for base_x in (740, 800, 860):
+    for s in range(46):
+        t = s / 46
+        x = int(base_x + 18 * math.sin(t * 5.2))
+        y = int(455 - t * 95)
+        circle(x, y, 6, (255, 255, 255), 0.5 * (1 - t) + 0.15)
 
 
-def star(d, cx, cy, r, fill=GOLD):
-    p = []
-    for i in range(8):
-        ang = math.pi / 4 * i - math.pi / 2
-        rad = r if i % 2 == 0 else r * 0.34
-        p.append((cx + rad * math.cos(ang), cy + rad * math.sin(ang)))
-    d.polygon(pts(p), fill=fill)
+def write_png(path):
+    raw = bytearray()
+    stride = W * 3
+    for y in range(H):
+        raw.append(0)
+        raw += px[y * stride:(y + 1) * stride]
 
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
-def flour_splat(d, cx, cy, r, fill=FLOUR, alpha=None):
-    """Flour splodge: a cluster of overlapping soft circles + specks."""
-    blobs = [(0, 0, 0.78), (-0.55, 0.18, 0.5), (0.55, 0.12, 0.54),
-             (-0.28, -0.42, 0.46), (0.34, -0.38, 0.42), (0.05, 0.45, 0.5)]
-    if alpha is not None:
-        layer = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-        ld = ImageDraw.Draw(layer)
-        for dx, dy, dr in blobs:
-            ld.ellipse(box(cx + dx * r - dr * r, cy + dy * r - dr * r,
-                           cx + dx * r + dr * r, cy + dy * r + dr * r),
-                       fill=fill + (alpha,))
-        return layer
-    for dx, dy, dr in blobs:
-        d.ellipse(box(cx + dx * r - dr * r, cy + dy * r - dr * r,
-                      cx + dx * r + dr * r, cy + dy * r + dr * r), fill=fill)
-    for dx, dy, dr in ((1.3, 0.35, 0.16), (-1.25, -0.3, 0.14),
-                       (0.55, -1.1, 0.12), (-0.65, 1.0, 0.15)):
-        d.ellipse(box(cx + dx * r - dr * r, cy + dy * r - dr * r,
-                      cx + dx * r + dr * r, cy + dy * r + dr * r), fill=fill)
-    return None
-
-
-def soft_shadow(img, x0, y0, x1, y1, alpha=90, blur=18):
-    layer = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(layer)
-    ld.ellipse(box(x0, y0, x1, y1), fill=(90, 45, 25, alpha))
-    img.alpha_composite(layer.filter(ImageFilter.GaussianBlur(s(blur))))
-
-
-def background(img, d):
-    # warm vertical gradient
-    top, bottom = (255, 233, 196), (255, 199, 143)
-    for y in range(W):
-        t = y / W
-        d.line([(0, y), (W, y)],
-               fill=tuple(int(top[i] + (bottom[i] - top[i]) * t)
-                          for i in range(3)))
-    # big kitchen arch behind the robot
-    arch = [(212, 880), (212, 330)] + \
-           [(512 + 300 * math.cos(math.radians(a)),
-             330 - 250 * math.sin(math.radians(a)))
-            for a in range(180, -1, -10)] + [(812, 880)]
-    d.polygon(pts(arch), fill=(255, 243, 214))
-    d.line(pts(arch), fill=(240, 183, 120), width=s(10), joint="curve")
-    # faint wall tiles inside the arch
-    for y in range(300, 860, 92):
-        d.line(pts([(238, y), (786, y)]), fill=(250, 226, 188), width=s(4))
-    for x in range(330, 760, 108):
-        d.line(pts([(x, 150), (x, 870)]), fill=(250, 226, 188), width=s(4))
-    # floor
-    d.rectangle(box(0, 890, 1024, 1024), fill=(201, 123, 74))
-    d.line(pts([(0, 890), (1024, 890)]), fill=(168, 92, 52), width=s(8))
-    for x in range(-200, 1200, 170):
-        d.line(pts([(x, 1024), (x + 90, 890)]), fill=(186, 108, 62),
-               width=s(6))
-    d.line(pts([(0, 962), (1024, 962)]), fill=(186, 108, 62), width=s(6))
-    # bunting in the top corners
-    for side in (-1, 1):
-        x0 = 512 + side * 512
-        rope = [(x0, 6), (512 + side * 330, 74), (512 + side * 185, 44)]
-        thick_line(d, rope, (168, 92, 52), 5)
-        cols = [TEAL, ORANGE, CORAL, GOLD, TEAL_LIGHT]
-        for i in range(5):
-            t = 0.12 + i * 0.19
-            # point on the quadratic rope
-            ax, ay = rope[0]
-            bx, by = rope[1]
-            cx, cy = rope[2]
-            px = (1 - t) ** 2 * ax + 2 * (1 - t) * t * bx + t ** 2 * cx
-            py = (1 - t) ** 2 * ay + 2 * (1 - t) * t * by + t ** 2 * cy
-            d.polygon(pts([(px - 26, py), (px + 26, py), (px, py + 52)]),
-                      fill=cols[i])
-    # little shelf with jars, left; hanging pan, right (kept to the edges)
-    rrect(d, 44, 402, 196, 420, 8, (168, 92, 52), outline=None)
-    for jx, jc, jh in ((62, TEAL_LIGHT, 62), (112, CORAL, 80),
-                       (156, GOLD, 54)):
-        rrect(d, jx, 402 - jh, jx + 34, 402, 9, jc, width=5)
-        rrect(d, jx + 4, 402 - jh - 12, jx + 30, 402 - jh + 2, 6,
-              CREAM, width=5)
-    thick_line(d, [(905, 250), (905, 300)], INK, 9)
-    ell(d, 838, 298, 972, 432, (120, 130, 145), width=7)
-    ell(d, 862, 322, 948, 408, (154, 166, 180), outline=None)
-    ell(d, 884, 344, 926, 386, (120, 130, 145), outline=None)
-    # rug
-    ell(d, 232, 912, 792, 1004, (244, 170, 110), outline=(214, 132, 78),
-        width=6)
-    ell(d, 300, 928, 724, 988, (250, 190, 130), outline=None)
-
-
-def robot(img, d):
-    soft_shadow(img, 300, 928, 730, 986, alpha=110, blur=16)
-
-    # ---- legs and big proud shoes (one stepping forward) ----
-    thick_line(d, [(445, 848), (438, 916)], TEAL_DARK, 46, outline=INK)
-    thick_line(d, [(585, 848), (602, 912)], TEAL_DARK, 46, outline=INK)
-    rrect(d, 356, 902, 514, 956, 26, ORANGE, width=8)     # back shoe
-    rrect(d, 530, 910, 720, 970, 28, ORANGE, width=8)     # forward shoe
-    d.line(pts([(362, 938), (508, 938)]), fill=(214, 96, 32), width=s(7))
-    d.line(pts([(536, 950), (714, 950)]), fill=(214, 96, 32), width=s(7))
-    ell(d, 384, 910, 466, 930, (255, 171, 102), outline=None)
-    ell(d, 562, 918, 656, 940, (255, 171, 102), outline=None)
-    flour_splat(d, 648, 934, 24)                          # floury toe
-    flour_splat(d, 424, 922, 16)
-
-    # ---- body: teal barrel chest, cream apron ----
-    blob(d, [(392, 548), (632, 548), (672, 660), (660, 856),
-             (600, 892), (424, 892), (364, 856), (352, 660)],
-         TEAL, width=9, rounds=2)
-    blob(d, [(430, 640), (594, 640), (626, 838), (580, 872),
-             (444, 872), (398, 838)], CREAM, width=7, rounds=2)
-    # apron pocket + heart badge (fully below the tray)
-    rrect(d, 468, 796, 556, 856, 14, CREAM_SHADE, width=6)
-    heart = [(512, 842), (490, 820), (490, 804), (503, 797), (512, 806),
-             (521, 797), (534, 804), (534, 820)]
-    d.polygon(pts(smooth(heart, 2)), fill=CORAL)
-    # chest light peeking above the apron
-    ell(d, 488, 566, 536, 614, GOLD, width=6)
-    ell(d, 500, 576, 522, 598, (255, 224, 150), outline=None)
-    flour_splat(d, 612, 824, 24)                          # on the apron
-    flour_splat(d, 628, 776, 16)
-    
-    # flour handprint pressed into the apron
-    layer = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(layer)
-    ld.ellipse(box(424, 818, 462, 854), fill=FLOUR + (235,))
-    for fx, fy, fr in ((420, 804, 8), (436, 798, 9), (452, 800, 8),
-                       (466, 808, 7), (412, 828, 7)):
-        ld.ellipse(box(fx - fr, fy - fr - 8, fx + fr, fy + fr + 8),
-                   fill=FLOUR + (235,))
-    img.alpha_composite(layer)
-
-    # ---- arms reaching wide out and up to the tray ----
-    thick_line(d, [(392, 606), (262, 688), (284, 722)], TEAL, 52,
-               outline=INK)
-    thick_line(d, [(632, 606), (762, 684), (742, 718)], TEAL, 52,
-               outline=INK)
-    ell(d, 368, 578, 424, 634, TEAL_DARK, width=7)        # shoulder joints
-    ell(d, 600, 578, 656, 634, TEAL_DARK, width=7)
-    flour_splat(d, 292, 648, 19)
-    flour_splat(d, 732, 642, 16)
-
-    # ---- neck + bow tie ----
-    rrect(d, 478, 516, 546, 566, 12, TEAL_DARK, width=7)
-    d.polygon(pts([(512, 548), (462, 526), (462, 570)]), fill=ORANGE)
-    d.polygon(pts([(512, 548), (562, 526), (562, 570)]), fill=ORANGE)
-    d.line(pts([(512, 548), (462, 526), (462, 570), (512, 548)]),
-           fill=INK, width=s(6), joint="curve")
-    d.line(pts([(512, 548), (562, 526), (562, 570), (512, 548)]),
-           fill=INK, width=s(6), joint="curve")
-    ell(d, 498, 534, 526, 562, (214, 96, 32), width=6)
-
-    # ---- ears / side knobs ----
-    ell(d, 286, 368, 352, 452, TEAL, width=8)
-    ell(d, 672, 368, 738, 452, TEAL, width=8)
-    ell(d, 306, 388, 332, 432, ORANGE, width=6)
-    ell(d, 692, 388, 718, 432, ORANGE, width=6)
-
-    # ---- head: cream shell, dark glowing face ----
-    rrect(d, 326, 228, 698, 540, 96, CREAM, width=9)
-    ell(d, 356, 248, 520, 330, (255, 252, 240), outline=None)  # sheen
-    rrect(d, 366, 282, 658, 502, 76, FACE, width=8)
-    # short raised brow dashes
-    thick_line(d, [(420, 330), (472, 318)], GLOW, 11)
-    thick_line(d, [(552, 318), (604, 330)], GLOW, 11)
-    # eyes squeezed shut with pride (happy upward arcs)
-    arc(d, 404, 344, 490, 420, 195, 345, GLOW, 17)
-    arc(d, 534, 344, 620, 420, 195, 345, GLOW, 17)
-    # rosy cheeks
-    ell(d, 392, 420, 452, 458, CORAL, outline=None)
-    ell(d, 572, 420, 632, 458, CORAL, outline=None)
-    # wide proud grin: glowing smile curve with a little tongue
-    arc(d, 452, 398, 572, 500, 18, 162, GLOW, 15)
-    ell(d, 492, 450, 532, 476, CORAL, outline=None)
-    arc(d, 452, 398, 572, 500, 55, 125, GLOW, 15)
-    # flour on the face: forehead splat + a dab on the nose
-    flour_splat(d, 618, 312, 24)
-    flour_splat(d, 512, 414, 13)
-    flour_splat(d, 386, 486, 16)
-
-    # ---- antenna peeking out beside the hat ----
-    thick_line(d, [(664, 258), (712, 196)], TEAL_DARK, 14, outline=INK,
-               outline_extra=6)
-    ell(d, 688, 158, 738, 208, ORANGE, width=7)
-    ell(d, 700, 168, 720, 188, (255, 196, 140), outline=None)
-
-    # ---- chef hat, tilted with pride ----
-    blob(d, [(368, 252), (340, 196), (372, 138), (438, 104), (512, 118),
-             (580, 92), (650, 128), (684, 190), (664, 252), (580, 272),
-             (440, 272)], FLOUR, width=9, rounds=3)
-    # soft shading tucked under the puffs
-    ell(d, 398, 196, 492, 240, (248, 234, 210), outline=None)
-    ell(d, 548, 182, 644, 228, (248, 234, 210), outline=None)
-    # hat band (slightly askew)
-    band = [(366, 238), (662, 222), (666, 282), (370, 298)]
-    d.polygon(pts(band), fill=(255, 250, 238))
-    d.line(pts(band + [band[0]]), fill=INK, width=s(8), joint="curve")
-    for bx in (440, 512, 584):
-        d.line(pts([(bx, 232 - (bx - 366) * 0.05),
-                    (bx + 3, 290 - (bx - 366) * 0.05)]),
-               fill=CREAM_SHADE, width=s(9))
-    flour_splat(d, 452, 168, 20, fill=(243, 222, 190))    # dusty patch
-    flour_splat(d, 606, 196, 15, fill=(243, 222, 190))
-
-
-def tray_and_bread(img, d):
-
-    # tray back rim (the loaf sits in front of it)
-    ell(d, 252, 688, 772, 764, (196, 205, 216), width=9)
-    ell(d, 282, 698, 742, 750, (226, 233, 242), outline=None)
-
-    # ---- the lopsided loaf: tall proud dome, collapsed sagging side ----
-    loaf = [(326, 716), (312, 646), (340, 588), (412, 552), (492, 546),
-            (560, 572), (622, 606), (682, 632), (718, 664), (724, 706),
-            (690, 728), (560, 734), (420, 734), (348, 728)]
-    blob(d, loaf, BREAD, width=9, rounds=3)
-    # golden crown highlight on the tall side
-    crown = [(356, 606), (410, 566), (482, 560), (536, 582), (492, 606),
-             (414, 612), (370, 622)]
-    d.polygon(pts(smooth(crown, 2)), fill=BREAD_LIGHT)
-    # darker baked base band
-    base = [(332, 688), (480, 704), (660, 700), (716, 700), (700, 726),
-            (560, 732), (420, 732), (350, 724)]
-    d.polygon(pts(smooth(base, 2)), fill=BREAD_DARK)
-    # scoring slashes marching down the slope
-    for sx, sy in ((400, 594), (468, 582), (532, 596)):
-        leaf = [(sx - 36, sy + 14), (sx - 8, sy - 12), (sx + 36, sy - 16),
-                (sx + 10, sy + 10)]
-        d.polygon(pts(smooth(leaf, 2)), fill=(255, 240, 205))
-    # wrinkles where the right side gave up
-    arc(d, 596, 606, 676, 664, 20, 150, BREAD_DARK, 8)
-    arc(d, 622, 636, 700, 692, 20, 150, BREAD_DARK, 8)
-    # a sad little air hole + flour dusting on the collapsed side
-    ell(d, 600, 650, 636, 676, BREAD_DARK, outline=None)
-    ell(d, 610, 656, 628, 668, (140, 66, 20), outline=None)
-    flour_splat(d, 676, 648, 20)
-    flour_splat(d, 420, 562, 15)
-
-    # tray front band, drawn over the loaf base
-    d.pieslice(box(252, 688, 772, 764), 8, 172, fill=(210, 220, 232))
-    arc(d, 252, 688, 772, 764, 8, 172, INK, 9)
-    arc(d, 292, 700, 732, 756, 25, 155, (238, 244, 250), 10)
-
-    # the collapsed flap drooping right over the tray edge
-    flap = [(596, 638), (666, 646), (706, 698), (702, 762), (668, 798),
-            (628, 788), (606, 732), (592, 682)]
-    blob(d, flap, BREAD, width=8, rounds=3)
-    arc(d, 622, 716, 686, 772, 30, 160, BREAD_DARK, 7)
-    arc(d, 612, 676, 676, 722, 25, 155, BREAD_DARK, 7)
-    flour_splat(d, 656, 734, 15)
-    # one brave sesame seed sliding off the droop
-    ell(d, 678, 792, 702, 808, (255, 238, 200), width=4)
-
-    # mitten hands gripping the tray rim
-    ell(d, 238, 694, 320, 754, CREAM, width=8)
-    ell(d, 704, 694, 786, 754, CREAM, width=8)
-    arc(d, 260, 706, 300, 744, 300, 140, CREAM_SHADE, 7)
-    arc(d, 724, 706, 764, 744, 40, 240, CREAM_SHADE, 7)
-    flour_splat(d, 280, 720, 16)
-    flour_splat(d, 746, 720, 14)
-
-
-def foreground(img, d):
-    # drifting flour puffs + sparkles of pride
-    for cx, cy, r in ((168, 300, 30), (856, 640, 34), (140, 620, 24),
-                      (880, 180, 26), (196, 800, 22), (836, 820, 24)):
-        flour_splat(d, cx, cy, r)
-    for cx, cy, r in ((238, 190, 26), (806, 300, 22), (176, 476, 20),
-                      (862, 520, 26), (292, 842, 18), (756, 858, 18)):
-        star(d, cx, cy, r)
-    # flour footprints trailing in
-    for cx, cy, r in ((296, 958, 19), (224, 982, 15), (752, 978, 17)):
-        flour_splat(d, cx, cy, r)
-
-
-def render():
-    img = Image.new("RGBA", (W, W), (255, 233, 196, 255))
-    d = ImageDraw.Draw(img)
-    background(img, d)
-    robot(img, d)
-    tray_and_bread(img, d)
-    foreground(img, d)
-    return img.convert("RGB").resize((SIZE, SIZE), Image.LANCZOS)
-
-
-def main():
-    out = os.environ.get("ENTRY_OUTPUT", "/output/entry.png")
-    img = render()
-    parent = os.path.dirname(os.path.abspath(out))
-    os.makedirs(parent, exist_ok=True)
-    img.save(out, "PNG")
-    local = os.path.join(os.getcwd(), "entry.png")
-    if os.path.abspath(local) != os.path.abspath(out):
-        img.save(local, "PNG")
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    png += chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
 
 
 if __name__ == "__main__":
-    main()
+    out = "/output/entry.png" if os.path.isdir("/output") else "entry.png"
+    write_png(out)
+    print(out)
